@@ -287,40 +287,40 @@ void Application::Initialize() {
             return "Solution displayed on screen";
         }); 
 
-    mcp_server.AddTool("control_light1", "Turn Light 1 on or off",
+    mcp_server.AddTool("control_white_light", "Turn White Light on or off",
         PropertyList({ Property("state", kPropertyTypeBoolean) }),
         [](const PropertyList& properties) -> ToolResult {
             bool state = properties["state"].value<bool>();
             SendRelayControl(DEVICE_LIGHT1, state ? 1 : 0);
             BroadcastRelayState(DEVICE_LIGHT1, state ? 1 : 0);
-            return state ? "Light 1 turned on" : "Light 1 turned off";
+            return state ? "White Light turned on" : "White Light turned off";
         });
 
-    mcp_server.AddTool("control_light2", "Turn Light 2 on or off",
+    mcp_server.AddTool("control_pink_light", "Turn Pink Light on or off",
         PropertyList({ Property("state", kPropertyTypeBoolean) }),
         [](const PropertyList& properties) -> ToolResult {
             bool state = properties["state"].value<bool>();
             SendRelayControl(DEVICE_LIGHT2, state ? 1 : 0);
             BroadcastRelayState(DEVICE_LIGHT2, state ? 1 : 0);
-            return state ? "Light 2 turned on" : "Light 2 turned off";
+            return state ? "Pink Light turned on" : "Pink Light turned off";
         });
 
-    mcp_server.AddTool("control_fan", "Turn Fan on or off",
+    mcp_server.AddTool("control_blue_light", "Turn Blue Light on or off",
         PropertyList({ Property("state", kPropertyTypeBoolean) }),
         [](const PropertyList& properties) -> ToolResult {
             bool state = properties["state"].value<bool>();
             SendRelayControl(DEVICE_FAN, state ? 1 : 0);
             BroadcastRelayState(DEVICE_FAN, state ? 1 : 0);
-            return state ? "Fan turned on" : "Fan turned off";
+            return state ? "Blue Light turned on" : "Blue Light turned off";
         });
 
-    mcp_server.AddTool("control_tv", "Turn TV on or off",
+    mcp_server.AddTool("control_green_light", "Turn Green Light on or off",
         PropertyList({ Property("state", kPropertyTypeBoolean) }),
         [](const PropertyList& properties) -> ToolResult {
             bool state = properties["state"].value<bool>();
             SendRelayControl(DEVICE_TV, state ? 1 : 0);
             BroadcastRelayState(DEVICE_TV, state ? 1 : 0);
-            return state ? "TV turned on" : "TV turned off";
+            return state ? "Green Light turned on" : "Green Light turned off";
         });
   
     mcp_server.AddTool("control_phone_torch", "Turn phone flashlight/torch on or off",
