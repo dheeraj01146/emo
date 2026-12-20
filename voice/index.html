@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>EMO Voice 🤖</title>
+<title>EMO Voice 🤖 FINAL</title>
 <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; font-family:sans-serif; }
@@ -23,39 +23,33 @@
   #modeBtn { width:130px; height:50px; border-radius:25px; border:none;
     font-size:13px; font-weight:bold; background:#334155; color:#fff; cursor:pointer; }
   #modeBtn.on { background:#22c55e; box-shadow:0 0 15px #22c55e; }
-  .toggle { display:flex; align-items:center; gap:8px; font-size:13px; }
-  input[type=checkbox] { width:40px; height:20px; appearance:none; background:#334155; border-radius:20px; position:relative; cursor:pointer; }
-  input[type=checkbox]:checked { background:#16a34a; }
-  input[type=checkbox]::after { content:''; position:absolute; width:16px; height:16px; background:#fff; border-radius:50%; top:2px; left:2px; transition:0.2s; }
-  input[type=checkbox]:checked::after { left:22px; }
 </style>
 </head>
 <body>
-  <h1>🤖 EMO VOICE</h1>
+  <h1>🤖 EMO VOICE — REAL BRAIN</h1>
   <div id="status" class="status off">BROKER: CONNECTING...</div>
   <div id="chat" class="chat"></div>
   <div class="controls">
-    <label class="toggle">AUTO LISTEN <input type="checkbox" id="autoListen" checked></label>
     <button id="micBtn">🎤</button>
     <button id="modeBtn">🤖 EMO MODE</button>
   </div>
 
 <script>
 // ============ CONFIG ============
-const MQTT_URL   = "wss://broker.emqx.io:8084/mqtt";
-const TOPIC_UP   = "emo/voice/up";
-const TOPIC_DOWN = "emo/voice/down";
-const TOPIC_MODE = "dheeraj_emo_hub_9921/control/mode";   // 🔌 MODE SWITCH TOPIC
+const MQTT_URL        = "wss://broker.emqx.io:8084/mqtt";
+const TOPIC_TEXT      = "dheeraj_emo_hub_9921/control/voice_text";  // ➡️ REAL BRAIN ke liye
+const TOPIC_REPLY     = "dheeraj_emo_hub_9921/status/voice_reply";  // ⬅️ REAL AI ka jawab
+const TOPIC_MODE      = "dheeraj_emo_hub_9921/control/mode";
 
 // ============ MQTT ============
 const statusEl = document.getElementById('status');
 const client = mqtt.connect(MQTT_URL);
 
 client.on('connect', () => {
-  statusEl.textContent = "BROKER: CONNECTED ✅";
+  statusEl.textContent = "BROKER: CONNECTED ✅ (REAL BRAIN MODE)";
   statusEl.className = "status on";
-  client.subscribe(TOPIC_DOWN);
-  client.subscribe(TOPIC_MODE + "/ack");   // Firmware se mode confirmation
+  client.subscribe(TOPIC_REPLY);
+  client.subscribe(TOPIC_MODE + "/ack");
 });
 client.on('error', () => {
   statusEl.textContent = "BROKER: DISCONNECTED ❌";
@@ -64,18 +58,17 @@ client.on('error', () => {
 client.on('message', (topic, msg) => {
   const text = msg.toString();
 
-  // Mode confirmation from firmware
+  if (topic === TOPIC_REPLY) {
+    addMsg("EMO", text, "emo");   // REAL AI ka jawab — sirf dikhao, TTS firmware bolega
+    return;
+  }
   if (topic === TOPIC_MODE + "/ack") {
     const isPhone = text.includes("phone");
     modeBtn.textContent = isPhone ? "📱 PHONE MODE" : "🤖 EMO MODE";
     modeBtn.classList.toggle('on', isPhone);
     phoneMode = isPhone;
-    addMsg("EMO", isPhone ? "Phone Mode ON ho gaya! 📱" : "Hardware Mode ON ho gaya! 🤖", "emo");
     return;
   }
-
-  addMsg("EMO", text, "emo");
-  speak(text);
 });
 
 // ============ CHAT ============
@@ -88,14 +81,7 @@ function addMsg(who, text, cls) {
   chat.scrollTop = chat.scrollHeight;
 }
 
-// ============ TEXT TO SPEECH (EMO BOLEGA) 🔊 ============
-function speak(text) {
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = /[\u0900-\u097F]/.test(text) ? 'hi-IN' : 'en-IN';
-  speechSynthesis.speak(u);
-}
-
-// ============ MODE SWITCH BUTTON 📱🤖 ============
+// ============ MODE SWITCH 📱🤖 ============
 const modeBtn = document.getElementById('modeBtn');
 let phoneMode = false;
 
@@ -104,68 +90,38 @@ modeBtn.onclick = () => {
   client.publish(TOPIC_MODE, JSON.stringify({ mode: phoneMode ? "phone" : "hardware" }));
   modeBtn.textContent = phoneMode ? "📱 PHONE MODE" : "🤖 EMO MODE";
   modeBtn.classList.toggle('on', phoneMode);
-  addMsg("YOU", phoneMode ? "Phone Mode ON kar de" : "Hardware Mode ON kar de", "you");
-
-  // PHONE MODE = phone ka mic hi EMO ka kaan hai, auto-start!
   if (phoneMode && !listening) setTimeout(startMic, 300);
 };
 
-// ============ MIC (SPEECH TO TEXT) 🎤 ============
+// ============ MIC (STT) → REAL BRAIN 🎤🧠 ============
 const micBtn = document.getElementById('micBtn');
-const autoListen = document.getElementById('autoListen');
 let rec = null, listening = false;
 
 function startMic() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { addMsg("EMO", "Browser mic support nahi karta! Chrome use karo.", "emo"); return; }
+  if (!SR) { addMsg("EMO", "Chrome use karo bro!", "emo"); return; }
   rec = new SR();
-  rec.lang = 'en-IN';           // English (Hindi ke liye 'hi-IN')
-  rec.continuous = true;         // MIC BAND NAHI HOGA ✅
+  rec.lang = 'en-IN';
+  rec.continuous = true;
   rec.interimResults = false;
 
   rec.onresult = (e) => {
     const text = e.results[e.results.length-1][0].transcript;
     addMsg("YOU", text, "you");
-    client.publish(TOPIC_UP, text);
-    emoReply(text);              // DEMO BRAIN
+    // 🔥 REAL BRAIN: text firmware ko bhejo, wo xiaozhi server ko dega!
+    client.publish(TOPIC_TEXT, JSON.stringify({ text: text }));
   };
   rec.onend = () => {
     listening = false;
     micBtn.classList.remove('listening');
-    if (autoListen.checked && !speechSynthesis.speaking) setTimeout(startMic, 500);
+    setTimeout(startMic, 500);   // continuous listening
   };
   rec.start();
   listening = true;
   micBtn.classList.add('listening');
 }
 
-micBtn.onclick = () => listening ? (rec.stop()) : startMic();
-
-// ============ DEMO BRAIN (EMO KA JAWAB) 🧠 ============
-function emoReply(text) {
-  const t = text.toLowerCase();
-  let reply;
-  if (t.includes('hello') || t.includes('hi') || t.includes('namaste'))
-    reply = "Hello Dheeraj! Main EMO hoon, kaise ho bro?";
-  else if (t.includes('kaise') || t.includes('how are you'))
-    reply = "Main mast hoon! Amp repair ho jaye to aur mast ho jaunga!";
-  else if (t.includes('naam') || t.includes('name'))
-    reply = "Mera naam EMO hai, tera personal robot!";
-  else if (t.includes('time') || t.includes('samay'))
-    reply = "Abhi " + new Date().toLocaleTimeString('en-IN') + " baje hain.";
-  else if (t.includes('light on'))
-    reply = "Light ON kar raha hoon!";
-  else if (t.includes('light off'))
-    reply = "Light OFF kar raha hoon!";
-  else
-    reply = "Samajh gaya! Amp theek hote hi main aur bhi smart jawab dunga!";
-
-  setTimeout(() => {
-    addMsg("EMO", reply, "emo");
-    speak(reply);
-    client.publish(TOPIC_DOWN, reply);
-  }, 600);
-}
+micBtn.onclick = () => listening ? rec.stop() : startMic();
 </script>
 </body>
 </html>
