@@ -35,6 +35,9 @@
 // Flag to prevent cutting off the last 1-2 seconds of TTS audio
 static std::atomic<bool> s_tts_stop_pending{false};
 
+// 🔥 NEW: Voice mode flag (false = EMO hardware mic/amp, true = phone mic/amp)
+static bool s_phone_mode = false;
+
 // ================= LIVE BATTERY MONITOR ENGINE START =================
 static adc_oneshot_unit_handle_t s_adc_handle = nullptr;
 static int s_battery_percent = 85;
@@ -102,6 +105,9 @@ static void WebMqttEventHandler(void* handler_args, esp_event_base_t base, int32
         ESP_LOGI("WebBridge", "Connected to Web MQTT Broker! Subscribing & Syncing...");
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/relay", 0);
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/media", 0);
+        // 🔥 NEW: Voice mode + voice text topics
+        esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/mode", 0);
+        esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/voice_text", 0);
 
         for (uint8_t i = 1; i <= 4; i++) {
             BroadcastRelayState(i, s_relay_states[i]);
@@ -123,6 +129,37 @@ static void WebMqttEventHandler(void* handler_args, esp_event_base_t base, int32
                     SendRelayControl(dev_id, dev_state);
                     BroadcastRelayState(dev_id, dev_state);
                     ESP_LOGI("WebBridge", "Web Action executed -> Relay %d switched to %d", dev_id, dev_state);
+                }
+                cJSON_Delete(root);
+            }
+        }
+        // 🔥 NEW: Voice mode switch handler
+        else if (topic == "dheeraj_emo_hub_9921/control/mode") {
+            cJSON* root = cJSON_Parse(data.c_str());
+            if (root) {
+                cJSON* mode_item = cJSON_GetObjectItem(root, "mode");
+                if (cJSON_IsString(mode_item)) {
+                    s_phone_mode = (strcmp(mode_item->valuestring, "phone") == 0);
+                    ESP_LOGI("WebBridge", "Voice mode -> %s", s_phone_mode ? "PHONE" : "HARDWARE");
+                    // Ack bhejo web pe
+                    esp_mqtt_client_publish(event->client,
+                        "dheeraj_emo_hub_9921/control/mode/ack",
+                        s_phone_mode ? "phone" : "hardware", 0, 0, 1);
+                }
+                cJSON_Delete(root);
+            }
+        }
+        // 🔥 NEW: Web voice text -> REAL BRAIN (xiaozhi server)
+        else if (topic == "dheeraj_emo_hub_9921/control/voice_text") {
+            cJSON* root = cJSON_Parse(data.c_str());
+            if (root) {
+                cJSON* text_item = cJSON_GetObjectItem(root, "text");
+                if (cJSON_IsString(text_item)) {
+                    std::string user_text = text_item->valuestring;
+                    ESP_LOGI("WebBridge", "Web voice -> REAL BRAIN: %s", user_text.c_str());
+                    Application::GetInstance().Schedule([user_text]() {
+                        Application::GetInstance().HandleWebVoiceText(user_text);
+                    });
                 }
                 cJSON_Delete(root);
             }
@@ -431,7 +468,6 @@ void Application::Run() {
                 pending_listening_start_ = false;
                 StartListeningAudio();
             }
-            // FIXED: Switch directly to Listening when playback finishes instead of Idle!
             if (s_tts_stop_pending && GetDeviceState() == kDeviceStateSpeaking &&
                 audio_service_.IsPlaybackIdle()) {
                 s_tts_stop_pending = false;
@@ -487,7 +523,6 @@ void Application::Run() {
 
             if (state == kDeviceStateSpeaking || state == kDeviceStateNotifying) {
                 ServoController::GetInstance().OnSpeakingTick();
-                // FIXED: Safety fallback transitions to Listening instead of Idle!
                 if (s_tts_stop_pending && state == kDeviceStateSpeaking && audio_service_.IsPlaybackIdle()) {
                     s_tts_stop_pending = false;
                     SetListeningMode(GetDefaultListeningMode());
@@ -777,7 +812,6 @@ void Application::InitializeProtocol() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_ERROR);
     });
 
-    // Accept incoming audio packets during Speaking, Listening, and Connecting so initial packets aren't dropped
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
         auto state = GetDeviceState();
         if (!aborted_ && (state == kDeviceStateSpeaking || state == kDeviceStateListening || state == kDeviceStateConnecting)) {
@@ -826,7 +860,7 @@ void Application::InitializeProtocol() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (audio_service_.IsPlaybackIdle()) {
                             s_tts_stop_pending = false;
-                            SetListeningMode(GetDefaultListeningMode()); // FIXED: Direct Auto-Listening!
+                            SetListeningMode(GetDefaultListeningMode());
                         } else {
                             s_tts_stop_pending = true;
                         }
@@ -839,6 +873,12 @@ void Application::InitializeProtocol() {
                     Schedule([display, sentence_text]() {
                         display->SetChatMessage("assistant", sentence_text.c_str());
                     });
+                    // 🔥 NEW: REAL AI ka jawab web pe bhejo (phone TTS ke liye)
+                    if (s_web_mqtt_client) {
+                        esp_mqtt_client_publish(s_web_mqtt_client,
+                            "dheeraj_emo_hub_9921/status/voice_reply",
+                            sentence_text.c_str(), 0, 0, 0);
+                    }
                 }
             }
         } else if (strcmp(type->valuestring, "stt") == 0) {
@@ -866,6 +906,23 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->Start();
+}
+
+// 🔥 NEW: Web voice text -> REAL BRAIN (xiaozhi server)
+void Application::HandleWebVoiceText(const std::string& text) {
+    if (!protocol_) return;
+
+    // Channel kholo agar band hai
+    if (!protocol_->IsAudioChannelOpened()) {
+        SetDeviceState(kDeviceStateConnecting);
+        if (!protocol_->OpenAudioChannel()) {
+            SetDeviceState(kDeviceStateIdle);
+            return;
+        }
+    }
+
+    // REAL BRAIN: text seedha xiaozhi server (LLM) ko
+    protocol_->SendTextForLLM(text);
 }
 
 void Application::ShowActivationCode(const std::string& code, const std::string& message) {
@@ -1156,7 +1213,8 @@ void Application::HandleStateChangedEvent() {
             display->SetStatus(Lang::Strings::LISTENING);
             display->SetEmotion("neutral");
             ServoController::GetInstance().OnListening();
-            board.GetAudioCodec()->EnableInput(true);
+            // 🔥 NEW: Phone mode me hardware mic mute!
+            board.GetAudioCodec()->EnableInput(!s_phone_mode);
           
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
                 if (listening_mode_ == kListeningModeAutoStop && !audio_service_.IsPlaybackIdle()) {
@@ -1174,7 +1232,6 @@ void Application::HandleStateChangedEvent() {
             display->SetStatus(Lang::Strings::SPEAKING);
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(false);
-            // Note: ResetDecoder() is already called at tts->start before packets arrive
             break;
         case kDeviceStateNotifying:
             EmoMoodEngine::GetInstance().SetIdleMode(false);
@@ -1495,7 +1552,7 @@ void Application::SetAecMode(AecMode mode) {
     aec_mode_ = mode;
     Schedule([this]() {
         auto& board = Board::GetInstance();
-        auto display = board.GetDisplay();
+        auto display = Board::GetInstance().GetDisplay();
         switch (aec_mode_) {
             case kAecOff:
                 audio_service_.EnableDeviceAec(false);
