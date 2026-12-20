@@ -851,13 +851,17 @@ void Application::InitializeProtocol() {
                 aborted_ = false;
                 s_tts_stop_pending = false;
                 audio_service_.ResetDecoder();
-                // 🔥 NEW: Phone pe purani speech clear karo
+                // 🔥 Phone pe purani speech clear karo
                 if (s_web_mqtt_client) {
                     esp_mqtt_client_publish(s_web_mqtt_client,
                         "dheeraj_emo_hub_9921/status/voice_reply",
                         "{\"action\":\"clear\"}", 0, 0, 0);
                 }
                 Schedule([this]() {
+                    // 🔥 FIX: Agar connecting me atka hai to pehle listening me jao
+                    if (GetDeviceState() == kDeviceStateConnecting) {
+                        SetListeningMode(GetDefaultListeningMode());
+                    }
                     SetDeviceState(kDeviceStateSpeaking);
                 });
             } else if (cJSON_IsString(state) && strcmp(state->valuestring, "stop") == 0) {
@@ -878,7 +882,7 @@ void Application::InitializeProtocol() {
                     Schedule([display, sentence_text]() {
                         display->SetChatMessage("assistant", sentence_text.c_str());
                     });
-                    // 🔥 NEW: REAL AI ka jawab web pe bhejo (JSON safe)
+                    // 🔥 REAL AI ka jawab web pe bhejo (JSON safe)
                     if (s_web_mqtt_client) {
                         cJSON* reply = cJSON_CreateObject();
                         cJSON_AddStringToObject(reply, "text", sentence_text.c_str());
