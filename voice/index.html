@@ -68,7 +68,7 @@
 <div id="modeStatus" class="status">🎤 Mode: PHONE</div>
 
 <div id="chat" class="chat">
-  <div class="msg sys">EMO ready hai! Mic ON karo — continuous sunega 🚀</div>
+  <div class="msg sys">EMO ready hai! Mic dabao aur bolo 🚀</div>
 </div>
 
 <div class="controls">
@@ -83,7 +83,7 @@
   <button id="sendBtn" onclick="sendText()">Send</button>
 </div>
 
-<p class="hint">💡 Mic ON karo — baar-baar dabane ki zaroorat nahi! EMO bolne ke baad bhi sunta rahega.</p>
+<p class="hint">💡 Mic band ho jaye to button dobara dabao. Beep sirf ek baar aayega!</p>
 
 <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 <script>
@@ -93,8 +93,9 @@ let client = null;
 let phoneMode = true;
 let listening = false;
 let recognition = null;
-let shouldListen = false;   // 🔥 Continuous mode flag
-let emoSpeaking = false;    // 🔥 EMO bolte waqt mic pause
+let emoSpeaking = false;
+let lastSentText = "";
+let lastSentTime = 0;
 
 const chat = document.getElementById('chat');
 
@@ -137,6 +138,7 @@ function connectMQTT() {
 function handleVoiceReply(data) {
   if (data.includes('"action":"clear"')) {
     window.speechSynthesis.cancel();
+    emoSpeaking = false;
     return;
   }
 
@@ -151,13 +153,19 @@ function handleVoiceReply(data) {
   addMsg('emo', "🤖 EMO: " + text);
 
   if (phoneMode) {
-    emoSpeaking = true;   // 🔥 EMO bolte waqt mic pause (assistant trigger nahi hoga)
+    emoSpeaking = true;
     speak(text);
   }
 }
 
 function speak(text) {
+  if (!('speechSynthesis' in window)) {
+    addMsg('sys', '❌ Is browser me TTS nahi hai');
+    emoSpeaking = false;
+    return;
+  }
   window.speechSynthesis.cancel();
+
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'hi-IN';
   u.rate = 1.0;
@@ -166,15 +174,8 @@ function speak(text) {
   const hiVoice = voices.find(v => v.lang.startsWith('hi'));
   if (hiVoice) u.voice = hiVoice;
 
-  // 🔥 FIX: EMO ke bolne ke baad mic wapas ON (continuous mode)
-  u.onend = () => {
-    emoSpeaking = false;
-    if (shouldListen) restartRecognition();
-  };
-  u.onerror = () => {
-    emoSpeaking = false;
-    if (shouldListen) restartRecognition();
-  };
+  u.onend = () => { emoSpeaking = false; };
+  u.onerror = () => { emoSpeaking = false; };
 
   window.speechSynthesis.speak(u);
 }
@@ -188,6 +189,7 @@ function setMode(mode) {
   phoneMode = (mode === 'phone');
   client.publish(BASE + "/control/mode", JSON.stringify({ mode: mode }));
   setModeUI(mode);
+  addMsg('sys', mode === 'phone' ? '📱 Phone Voice mode' : '🔊 Robot Voice mode');
 }
 
 function setModeUI(mode) {
@@ -198,7 +200,7 @@ function setModeUI(mode) {
     phoneMode ? '🎤 Mode: PHONE (phone bolega)' : '🔊 Mode: ROBOT (EMO bolega)';
 }
 
-// ============ TEXT ============
+// ============ TEXT SEND ============
 function sendText() {
   const input = document.getElementById('textInput');
   const text = input.value.trim();
@@ -208,8 +210,7 @@ function sendText() {
   input.value = '';
 }
 
-// ============ CONTINUOUS MIC (FIX!) ============
-// 🔥 Assistant trigger words filter — ye words EMO ko nahi jayenge
+// ============ MIC — ZERO LOOP VERSION ============
 const BLOCK_WORDS = ['okay google','ok google','hey google','google assistant',
                      'alexa','siri','gaana chalao','song chalao','gana chalao',
                      'music chalao','play song','play music'];
@@ -220,8 +221,7 @@ function isBlocked(text) {
 }
 
 function toggleMic() {
-  if (listening) { shouldListen = false; stopMic(); return; }
-  shouldListen = true;
+  if (listening) { stopMic(); return; }
   startRecognition();
 }
 
@@ -232,52 +232,55 @@ function startRecognition() {
   recognition = new SR();
   recognition.lang = 'hi-IN';
   recognition.interimResults = false;
-  recognition.continuous = false;
+  recognition.continuous = true;
 
   recognition.onstart = () => {
     listening = true;
     document.getElementById('micBtn').classList.add('listening');
     document.getElementById('micBtn').textContent = '👂';
+    addMsg('sys', '🎙️ Mic ON — bolo!');
   };
 
   recognition.onresult = (e) => {
-    const text = e.results[0][0].transcript;
+    const result = e.results[e.results.length - 1];
+    if (!result.isFinal) return;
+
+    const text = result[0].transcript.trim();
+    if (!text) return;
+
+    // Duplicate block — same text 2 sec me dobara aaye to ignore
+    const now = Date.now();
+    if (text === lastSentText && (now - lastSentTime) < 2000) return;
+    lastSentText = text;
+    lastSentTime = now;
+
     addMsg('user', "🧑 Tum: " + text);
 
-    // 🔥 FIX: Assistant/gaane wale words filter!
     if (isBlocked(text)) {
-      addMsg('sys', '🚫 Blocked (phone assistant trigger hoga)');
+      addMsg('sys', '🚫 Blocked (assistant trigger hoga)');
       return;
     }
-    if (client) {
+    if (client && !emoSpeaking) {
       client.publish(BASE + "/control/voice_text", JSON.stringify({ text: text }));
     }
   };
 
   recognition.onerror = (e) => {
-    // 'no-speech' normal hai — chup rehne pe error aata hai, ignore
-    if (e.error !== 'no-speech' && e.error !== 'aborted') {
-      addMsg('sys', '⚠️ Mic: ' + e.error);
+    // 🔥 Koi restart NAHI — sirf permission denied pe OFF
+    if (e.error === 'not-allowed') {
+      addMsg('sys', '❌ Mic permission denied — button dobara dabao');
+      stopMic();
     }
   };
 
   recognition.onend = () => {
+    // 🔥 Sirf UI update — KOI RESTART NAHI, ZERO LOOP
     listening = false;
     document.getElementById('micBtn').classList.remove('listening');
     document.getElementById('micBtn').textContent = '🎤';
-    // 🔥 CONTINUOUS: EMO bol nahi raha + user ne ON rakha → auto restart!
-    if (shouldListen && !emoSpeaking) {
-      setTimeout(restartRecognition, 300);
-    }
   };
 
   recognition.start();
-}
-
-function restartRecognition() {
-  if (!shouldListen || emoSpeaking) return;
-  try { if (recognition) recognition.abort(); } catch(e) {}
-  setTimeout(() => { if (shouldListen && !emoSpeaking) startRecognition(); }, 200);
 }
 
 function stopMic() {
@@ -287,6 +290,7 @@ function stopMic() {
   document.getElementById('micBtn').textContent = '🎤';
 }
 
+// ============ START ============
 connectMQTT();
 </script>
 </body>
