@@ -35,7 +35,7 @@
 // Flag to prevent cutting off the last 1-2 seconds of TTS audio
 static std::atomic<bool> s_tts_stop_pending{false};
 
-// 🔥 NEW: Voice mode flag (false = EMO hardware mic/amp, true = phone mic/amp)
+// 🔥 Voice mode flag (false = EMO hardware mic/amp, true = phone mic/amp)
 static bool s_phone_mode = false;
 
 // ================= LIVE BATTERY MONITOR ENGINE START =================
@@ -105,7 +105,7 @@ static void WebMqttEventHandler(void* handler_args, esp_event_base_t base, int32
         ESP_LOGI("WebBridge", "Connected to Web MQTT Broker! Subscribing & Syncing...");
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/relay", 0);
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/media", 0);
-        // 🔥 NEW: Voice mode + voice text topics
+        // 🔥 Voice mode + voice text topics
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/mode", 0);
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/voice_text", 0);
 
@@ -133,7 +133,7 @@ static void WebMqttEventHandler(void* handler_args, esp_event_base_t base, int32
                 cJSON_Delete(root);
             }
         }
-        // 🔥 NEW: Voice mode switch handler
+        // 🔥 Voice mode switch handler
         else if (topic == "dheeraj_emo_hub_9921/control/mode") {
             cJSON* root = cJSON_Parse(data.c_str());
             if (root) {
@@ -141,7 +141,6 @@ static void WebMqttEventHandler(void* handler_args, esp_event_base_t base, int32
                 if (cJSON_IsString(mode_item)) {
                     s_phone_mode = (strcmp(mode_item->valuestring, "phone") == 0);
                     ESP_LOGI("WebBridge", "Voice mode -> %s", s_phone_mode ? "PHONE" : "HARDWARE");
-                    // Ack bhejo web pe
                     esp_mqtt_client_publish(event->client,
                         "dheeraj_emo_hub_9921/control/mode/ack",
                         s_phone_mode ? "phone" : "hardware", 0, 0, 1);
@@ -149,7 +148,7 @@ static void WebMqttEventHandler(void* handler_args, esp_event_base_t base, int32
                 cJSON_Delete(root);
             }
         }
-        // 🔥 NEW: Web voice text -> REAL BRAIN (xiaozhi server)
+        // 🔥 Web voice text -> REAL BRAIN (xiaozhi server)
         else if (topic == "dheeraj_emo_hub_9921/control/voice_text") {
             cJSON* root = cJSON_Parse(data.c_str());
             if (root) {
@@ -852,6 +851,12 @@ void Application::InitializeProtocol() {
                 aborted_ = false;
                 s_tts_stop_pending = false;
                 audio_service_.ResetDecoder();
+                // 🔥 NEW: Phone pe purani speech clear karo
+                if (s_web_mqtt_client) {
+                    esp_mqtt_client_publish(s_web_mqtt_client,
+                        "dheeraj_emo_hub_9921/status/voice_reply",
+                        "{\"action\":\"clear\"}", 0, 0, 0);
+                }
                 Schedule([this]() {
                     SetDeviceState(kDeviceStateSpeaking);
                 });
@@ -873,11 +878,16 @@ void Application::InitializeProtocol() {
                     Schedule([display, sentence_text]() {
                         display->SetChatMessage("assistant", sentence_text.c_str());
                     });
-                    // 🔥 NEW: REAL AI ka jawab web pe bhejo (phone TTS ke liye)
+                    // 🔥 NEW: REAL AI ka jawab web pe bhejo (JSON safe)
                     if (s_web_mqtt_client) {
+                        cJSON* reply = cJSON_CreateObject();
+                        cJSON_AddStringToObject(reply, "text", sentence_text.c_str());
+                        char* json = cJSON_PrintUnformatted(reply);
                         esp_mqtt_client_publish(s_web_mqtt_client,
                             "dheeraj_emo_hub_9921/status/voice_reply",
-                            sentence_text.c_str(), 0, 0, 0);
+                            json, 0, 0, 0);
+                        cJSON_free(json);
+                        cJSON_Delete(reply);
                     }
                 }
             }
@@ -908,7 +918,7 @@ void Application::InitializeProtocol() {
     protocol_->Start();
 }
 
-// 🔥 NEW: Web voice text -> REAL BRAIN (xiaozhi server)
+// 🔥 Web voice text -> REAL BRAIN (xiaozhi server)
 void Application::HandleWebVoiceText(const std::string& text) {
     if (!protocol_) return;
 
@@ -920,6 +930,9 @@ void Application::HandleWebVoiceText(const std::string& text) {
             return;
         }
     }
+
+    // Connecting -> Listening (valid state path)
+    SetListeningMode(GetDefaultListeningMode());
 
     // REAL BRAIN: text seedha xiaozhi server (LLM) ko
     protocol_->SendTextForLLM(text);
@@ -1213,7 +1226,7 @@ void Application::HandleStateChangedEvent() {
             display->SetStatus(Lang::Strings::LISTENING);
             display->SetEmotion("neutral");
             ServoController::GetInstance().OnListening();
-            // 🔥 NEW: Phone mode me hardware mic mute!
+            // 🔥 Phone mode me hardware mic mute!
             board.GetAudioCodec()->EnableInput(!s_phone_mode);
           
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
