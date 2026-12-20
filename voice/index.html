@@ -83,7 +83,7 @@
   <button id="sendBtn" onclick="sendText()">Send</button>
 </div>
 
-<p class="hint">💡 Mic band ho jaye to button dobara dabao. Beep sirf ek baar aayega!</p>
+<p class="hint">💡 Mic ON karo — EMO bolne ke baad mic khud wapas ON ho jayega!</p>
 
 <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 <script>
@@ -174,10 +174,29 @@ function speak(text) {
   const hiVoice = voices.find(v => v.lang.startsWith('hi'));
   if (hiVoice) u.voice = hiVoice;
 
-  u.onend = () => { emoSpeaking = false; };
-  u.onerror = () => { emoSpeaking = false; };
+  // 🔥 EMO bolne ke BAAD mic wapas ON — yahi magic hai!
+  u.onend = () => {
+    emoSpeaking = false;
+    restartMicAfterSpeech();
+  };
+  u.onerror = () => {
+    emoSpeaking = false;
+    restartMicAfterSpeech();
+  };
 
   window.speechSynthesis.speak(u);
+}
+
+// 🔥 EMO ke bolne ke baad mic restart — Chrome ne band kiya tha, wapas ON!
+function restartMicAfterSpeech() {
+  if (!listening) {
+    setTimeout(() => {
+      if (!listening && !emoSpeaking) {
+        startRecognition();
+        addMsg('sys', '🎙️ Mic wapas ON!');
+      }
+    }, 500);
+  }
 }
 
 if ('speechSynthesis' in window) {
@@ -210,7 +229,7 @@ function sendText() {
   input.value = '';
 }
 
-// ============ MIC — ZERO LOOP VERSION ============
+// ============ MIC — SMART RESTART VERSION ============
 const BLOCK_WORDS = ['okay google','ok google','hey google','google assistant',
                      'alexa','siri','gaana chalao','song chalao','gana chalao',
                      'music chalao','play song','play music'];
@@ -238,7 +257,6 @@ function startRecognition() {
     listening = true;
     document.getElementById('micBtn').classList.add('listening');
     document.getElementById('micBtn').textContent = '👂';
-    addMsg('sys', '🎙️ Mic ON — bolo!');
   };
 
   recognition.onresult = (e) => {
@@ -266,18 +284,28 @@ function startRecognition() {
   };
 
   recognition.onerror = (e) => {
-    // 🔥 Koi restart NAHI — sirf permission denied pe OFF
     if (e.error === 'not-allowed') {
-      addMsg('sys', '❌ Mic permission denied — button dobara dabao');
+      addMsg('sys', '❌ Mic permission denied');
       stopMic();
     }
+    // 🔥 'no-speech' / 'aborted' / 'audio-capture' — IGNORE
+    // Chrome ne mic band kiya hoga (EMO bolne ki wajah se)
+    // restartMicAfterSpeech() usko handle karega
   };
 
   recognition.onend = () => {
-    // 🔥 Sirf UI update — KOI RESTART NAHI, ZERO LOOP
     listening = false;
     document.getElementById('micBtn').classList.remove('listening');
     document.getElementById('micBtn').textContent = '🎤';
+    // 🔥 Agar EMO bol nahi raha tha aur mic band hua — thoda wait karke
+    // restart (Chrome silence timeout pe band karta hai)
+    if (!emoSpeaking) {
+      setTimeout(() => {
+        if (!listening && !emoSpeaking) {
+          startRecognition();
+        }
+      }, 1000);
+    }
   };
 
   recognition.start();
