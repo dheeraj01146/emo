@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EMO VOICE // TALK TO EMO</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; font-family:monospace; }
+  body { background:#0a0e1a; color:#00ffd0; min-height:100vh;
+         display:flex; flex-direction:column; align-items:center; padding:20px; }
+  h1 { color:#ff2d95; text-shadow:0 0 10px #ff2d95; margin:10px 0; }
+  #status { color:#7a8ba0; margin-bottom:10px; text-align:center; }
+  /* ===== AUTO MODE TOGGLE ===== */
+  #autoRow { display:flex; align-items:center; gap:12px; margin:10px 0; }
+  #autoToggle { position:relative; width:64px; height:32px; }
+  #autoToggle input { opacity:0; width:0; height:0; }
+  #slider { position:absolute; cursor:pointer; inset:0;
+            background:#1a2a3a; border:2px solid #00ffd0; border-radius:32px;
+            transition:0.3s; }
+  #slider:before { content:""; position:absolute; height:22px; width:22px;
+                   left:3px; top:3px; background:#7a8ba0; border-radius:50%;
+                   transition:0.3s; }
+  input:checked + #slider { background:#00ffd0; }
+  input:checked + #slider:before { transform:translateX(32px); background:#0a0e1a; }
+  #autoLabel { color:#7a8ba0; font-size:13px; }
+  #micBtn { width:80px; height:80px; border-radius:50%; border:3px solid #00ffd0;
+            background:#0f1626; color:#00ffd0; font-size:32px; cursor:pointer;
+            margin:10px 0; transition:0.2s; }
+  #micBtn.listening { background:#00ffd0; color:#0a0e1a;
+                      box-shadow:0 0 25px #00ffd0; animation:pulse 1s infinite; }
+  @keyframes pulse { 50% { transform:scale(1.1); } }
+  #chat { width:100%; max-width:500px; flex:1; overflow-y:auto; margin:10px 0; }
+  .msg { padding:10px 14px; border-radius:10px; margin:8px 0; max-width:85%;
+         word-wrap:break-word; }
+  .you { background:#1a2a3a; color:#cfe8ff; margin-left:auto; }
+  .emo { background:#1f0f1a; color:#ff9ecb; border:1px solid #ff2d95; }
+  .lang { color:#7a8ba0; font-size:12px; }
+  select { background:#0f1626; color:#00ffd0; border:1px solid #00ffd0;
+           padding:6px 10px; border-radius:6px; margin:5px; }
+</style>
+</head>
+<body>
+<h1>🤖 EMO VOICE</h1>
+<div id="status">BROKER CONNECT HO RAHA HAI...</div>
+
+<!-- ===== AUTO MODE TOGGLE ===== -->
+<div id="autoRow">
+  <label id="autoToggle">
+    <input type="checkbox" id="autoMode">
+    <span id="slider"></span>
+  </label>
+  <span id="autoLabel">AUTO LISTEN: OFF</span>
+</div>
+
+<div>
+  <span class="lang">VOICE:</span>
+  <select id="langSel">
+    <option value="hi-IN">हिंदी (Hindi)</option>
+    <option value="en-US">English</option>
+  </select>
+</div>
+
+<button id="micBtn">🎤</button>
+<div id="chat"></div>
+
+<script>
+// ===== CONFIG =====
+const MQTT_URL = "wss://YOUR-EMQX-HOST:8084/mqtt"; // apna EMQX WSS URL
+const TOPIC_UP   = "emo/voice/up";
+const TOPIC_DOWN = "emo/voice/down";
+
+// ===== STATE =====
+let client = null;
+let rec = null;
+let speaking = false;   // EMO bol raha hai = mic band
+let autoRestart = null; // auto mode restart timer
+
+const statusEl = document.getElementById("status");
+const micBtn   = document.getElementById("micBtn");
+const autoChk  = document.getElementById("autoMode");
+const autoLbl  = document.getElementById("autoLabel");
+
+// ===== MQTT =====
+function connectMQTT() {
+  client = new Paho.MQTT.Client(MQTT_URL, "emoWeb_" + Math.random().toString(16).slice(2));
+  client.onConnectionLost = () => { statusEl.textContent = "BROKER: DISCONNECTED ❌"; };
+  client.onMessageArrived = (msg) => {
+    if (msg.destinationName === TOPIC_DOWN) {
+      addMsg("emo", msg.payloadString);
+      speak(msg.payloadString); // 🔊 speaker pe audio
+    }
+  };
+  client.connect({ onSuccess: () => {
+    client.subscribe(TOPIC_DOWN);
+    statusEl.textContent = "BROKER: CONNECTED ✅";
+  }});
+}
+
+// ===== CHAT UI =====
+function addMsg(who, text) {
+  const d = document.createElement("div");
+  d.className = "msg " + (who === "you" ? "you" : "emo");
+  d.textContent = (who === "you" ? "YOU: " : "EMO: ") + text;
+  document.getElementById("chat").appendChild(d);
+  document.getElementById("chat").scrollTop = 999999;
+}
+
+// ===== 🔊 TTS (SPEAKING MODE — MIC AUTO BAND) =====
+function speak(text) {
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  speaking = true;                 // 🤐 MIC BAND
+  stopListening(true);
+  micBtn.classList.remove("listening");
+  statusEl.textContent = "🔊 EMO BOL RAHA HAI... (MIC OFF)";
+  const u = new SpeechSynthesisUtterance(text);
+  const lang = document.getElementById("langSel").value;
+  u.lang = lang;
+  const v = speechSynthesis.getVoices().find(v => v.lang.startsWith(lang.slice(0,2)));
+  if (v) u.voice = v;
+  u.rate = 1; u.pitch = 1.1;
+  u.onend = u.onerror = () => {
+    speaking = false;              // ✅ jawab khatam
+    statusEl.textContent = autoChk.checked
+      ? "👂 AUTO LISTEN: SUN RAHA HOON..."
+      : "TAP MIC TO TALK";
+    if (autoChk.checked) scheduleAutoListen(); // 🎤 MIC WAPAS ON
+  };
+  speechSynthesis.speak(u);
+}
+
+// ===== 🎤 STT =====
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+function startListening() {
+  if (!SR || rec || speaking) return;
+  const lang = document.getElementById("langSel").value;
+  rec = new SR();
+  rec.lang = lang;
+  rec.interimResults = false;
+  rec.onstart = () => {
+    micBtn.classList.add("listening");
+    statusEl.textContent = "👂 SUN RAHA HOON... BOL!";
+  };
+  rec.onresult = (e) => {
+    const text = e.results[0][0].transcript;
+    addMsg("you", text);
+    if (client && client.isConnected()) {
+      const m = new Paho.MQTT.Message(JSON.stringify({ text: text, lang: lang }));
+      m.destinationName = TOPIC_UP;
+      client.send(m);
+      statusEl.textContent = "EMO SOCH RAHA HAI... 🤔";
+    } else {
+      addMsg("emo", "Broker offline hai bro!");
+    }
+  };
+  rec.onend = () => {
+    rec = null;
+    micBtn.classList.remove("listening");
+    // AUTO MODE: khamoshi ke baad khud dobara sunna shuru
+    if (autoChk.checked && !speaking) scheduleAutoListen();
+    else if (!autoChk.checked) statusEl.textContent = "TAP MIC TO TALK";
+  };
+  rec.onerror = (e) => { rec = null; };
+  try { rec.start(); } catch(err) { rec = null; }
+}
+
+function stopListening(silent) {
+  if (autoRestart) { clearTimeout(autoRestart); autoRestart = null; }
+  if (rec) { try { rec.stop(); } catch(e){} rec = null; }
+  if (!silent) micBtn.classList.remove("listening");
+}
+
+// AUTO MODE: 1.5 sec baad dobara sunna shuru (loop, bar-bar tap nahi)
+function scheduleAutoListen() {
+  if (autoRestart) clearTimeout(autoRestart);
+  autoRestart = setTimeout(() => { autoRestart = null; startListening(); }, 1500);
+}
+
+// ===== TOGGLE SWITCH =====
+autoChk.onchange = () => {
+  if (autoChk.checked) {
+    autoLbl.textContent = "AUTO LISTEN: ON 👂";
+    statusEl.textContent = "👂 AUTO LISTEN: SUN RAHA HOON...";
+    startListening(); // ek baar shuru — phir khud chalta rahega
+  } else {
+    autoLbl.textContent = "AUTO LISTEN: OFF";
+    stopListening();
+    statusEl.textContent = "TAP MIC TO TALK";
+  }
+};
+
+// ===== MANUAL MIC BUTTON (OFF mode ke liye) =====
+micBtn.onclick = () => {
+  if (speaking) { speechSynthesis.cancel(); speaking = false; return; }
+  if (rec) { stopListening(); statusEl.textContent = "TAP MIC TO TALK"; return; }
+  startListening();
+};
+
+// Language change → restart listening with new lang
+document.getElementById("langSel").onchange = () => {
+  if (autoChk.checked) { stopListening(true); scheduleAutoListen(); }
+};
+
+speechSynthesis.onvoiceschanged = () => {};
+connectMQTT();
+</script>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+</body>
+</html>
