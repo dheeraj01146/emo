@@ -2,126 +2,285 @@
 <html lang="hi">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>EMO Voice 🤖 FINAL</title>
-<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>EMO Voice Hub 🤖</title>
 <style>
-  * { margin:0; padding:0; box-sizing:border-box; font-family:sans-serif; }
-  body { background:#0f172a; color:#e2e8f0; min-height:100vh; display:flex; flex-direction:column; align-items:center; padding:20px; }
-  h1 { font-size:22px; margin-bottom:5px; }
-  .status { font-size:13px; padding:6px 14px; border-radius:20px; margin:8px 0; }
-  .on  { background:#14532d; color:#4ade80; }
-  .off { background:#7f1d1d; color:#f87171; }
-  .chat { width:100%; max-width:500px; flex:1; overflow-y:auto; margin:15px 0; }
-  .msg { max-width:80%; padding:10px 14px; border-radius:14px; margin:6px 0; font-size:15px; }
-  .you   { background:#1e3a8a; margin-left:auto; }
-  .emo   { background:#334155; }
-  .controls { width:100%; max-width:500px; display:flex; gap:10px; align-items:center; justify-content:center; flex-wrap:wrap; padding:10px 0; }
-  #micBtn { width:70px; height:70px; border-radius:50%; border:none; font-size:30px; background:#334155; color:#fff; cursor:pointer; }
-  #micBtn.listening { background:#16a34a; animation:pulse 1.5s infinite; }
-  @keyframes pulse { 0%,100%{transform:scale(1);} 50%{transform:scale(1.1);} }
-  #modeBtn { width:130px; height:50px; border-radius:25px; border:none;
-    font-size:13px; font-weight:bold; background:#334155; color:#fff; cursor:pointer; }
-  #modeBtn.on { background:#22c55e; box-shadow:0 0 15px #22c55e; }
+  * { margin:0; padding:0; box-sizing:border-box; font-family:'Segoe UI',sans-serif; }
+  body {
+    background: linear-gradient(135deg,#0f0c29,#302b63,#24243e);
+    color:#fff; min-height:100vh; padding:15px;
+    display:flex; flex-direction:column; align-items:center;
+  }
+  h1 { font-size:1.5rem; margin:10px 0; text-shadow:0 0 10px #00f7ff; }
+  .status {
+    background:rgba(255,255,255,0.08); border-radius:12px;
+    padding:8px 18px; margin:5px 0; font-size:0.9rem;
+    border:1px solid rgba(0,247,255,0.3);
+  }
+  .status.on { border-color:#00ff88; color:#00ff88; }
+  .status.off { border-color:#ff4466; color:#ff4466; }
+  .chat {
+    width:100%; max-width:500px; height:300px; overflow-y:auto;
+    background:rgba(0,0,0,0.35); border-radius:14px;
+    padding:12px; margin:12px 0; border:1px solid rgba(255,255,255,0.15);
+  }
+  .msg { margin:8px 0; padding:10px 14px; border-radius:12px; max-width:85%;
+         font-size:0.95rem; line-height:1.4; word-wrap:break-word; }
+  .user { background:#2d6cdf; margin-left:auto; border-bottom-right-radius:4px; }
+  .emo  { background:#1f8a4c; margin-right:auto; border-bottom-left-radius:4px; }
+  .sys  { background:rgba(255,255,255,0.12); text-align:center; margin:8px auto;
+          font-size:0.8rem; max-width:95%; }
+  .controls { width:100%; max-width:500px; display:flex; gap:10px; margin:8px 0; }
+  .mode-btn {
+    flex:1; padding:12px; border:none; border-radius:12px;
+    font-size:1rem; font-weight:bold; cursor:pointer;
+    background:rgba(255,255,255,0.1); color:#aaa; transition:0.3s;
+  }
+  .mode-btn.active { background:#00c896; color:#fff; box-shadow:0 0 15px #00c896; }
+  #micBtn {
+    width:110px; height:110px; border-radius:50%; border:4px solid #00f7ff;
+    background:radial-gradient(circle,#1a3a5c,#0a1a2e); color:#fff;
+    font-size:2.5rem; cursor:pointer; margin:15px 0; transition:0.2s;
+    box-shadow:0 0 25px rgba(0,247,255,0.4);
+  }
+  #micBtn.listening {
+    background:radial-gradient(circle,#ff4466,#5c1a2e);
+    border-color:#ff4466; box-shadow:0 0 35px #ff4466;
+    animation:pulse 1s infinite;
+  }
+  @keyframes pulse { 50% { transform:scale(1.08); } }
+  .textrow { width:100%; max-width:500px; display:flex; gap:8px; margin-top:5px; }
+  #textInput {
+    flex:1; padding:12px; border-radius:12px; border:1px solid rgba(255,255,255,0.3);
+    background:rgba(0,0,0,0.4); color:#fff; font-size:1rem; outline:none;
+  }
+  #sendBtn {
+    padding:12px 22px; border:none; border-radius:12px;
+    background:#00c896; color:#fff; font-size:1rem; font-weight:bold; cursor:pointer;
+  }
+  .hint { font-size:0.75rem; color:#888; margin-top:8px; text-align:center; }
 </style>
 </head>
 <body>
-  <h1>🤖 EMO VOICE — REAL BRAIN</h1>
-  <div id="status" class="status off">BROKER: CONNECTING...</div>
-  <div id="chat" class="chat"></div>
-  <div class="controls">
-    <button id="micBtn">🎤</button>
-    <button id="modeBtn">🤖 EMO MODE</button>
-  </div>
 
+<h1>🤖 EMO Voice Hub</h1>
+<div id="mqttStatus" class="status off">⏳ MQTT Connecting...</div>
+<div id="modeStatus" class="status">🎤 Mode: PHONE</div>
+
+<div id="chat" class="chat">
+  <div class="msg sys">EMO ready hai! Mic dabao ya text likho 🚀</div>
+</div>
+
+<div class="controls">
+  <button class="mode-btn active" id="phoneBtn" onclick="setMode('phone')">📱 Phone Voice</button>
+  <button class="mode-btn" id="hwBtn" onclick="setMode('hardware')">🔊 Robot Voice</button>
+</div>
+
+<button id="micBtn" onclick="toggleMic()">🎤</button>
+
+<div class="textrow">
+  <input id="textInput" placeholder="EMO se kuch poocho..." onkeydown="if(event.key==='Enter')sendText()">
+  <button id="sendBtn" onclick="sendText()">Send</button>
+</div>
+
+<p class="hint">💡 Pehli baar mic dabao → browser permission do → phir bol ke dekho!</p>
+
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 <script>
-// ============ CONFIG ============
-const MQTT_URL        = "wss://broker.emqx.io:8084/mqtt";
-const TOPIC_TEXT      = "dheeraj_emo_hub_9921/control/voice_text";  // ➡️ REAL BRAIN ke liye
-const TOPIC_REPLY     = "dheeraj_emo_hub_9921/status/voice_reply";  // ⬅️ REAL AI ka jawab
-const TOPIC_MODE      = "dheeraj_emo_hub_9921/control/mode";
+const BROKER = "wss://broker.emqx.io:8084/mqtt";
+const BASE = "dheeraj_emo_hub_9921";
+let client = null;
+let phoneMode = true;
+let listening = false;
+let recognition = null;
 
-// ============ MQTT ============
-const statusEl = document.getElementById('status');
-const client = mqtt.connect(MQTT_URL);
-
-client.on('connect', () => {
-  statusEl.textContent = "BROKER: CONNECTED ✅ (REAL BRAIN MODE)";
-  statusEl.className = "status on";
-  client.subscribe(TOPIC_REPLY);
-  client.subscribe(TOPIC_MODE + "/ack");
-});
-client.on('error', () => {
-  statusEl.textContent = "BROKER: DISCONNECTED ❌";
-  statusEl.className = "status off";
-});
-client.on('message', (topic, msg) => {
-  const text = msg.toString();
-
-  if (topic === TOPIC_REPLY) {
-    addMsg("EMO", text, "emo");   // REAL AI ka jawab — sirf dikhao, TTS firmware bolega
-    return;
-  }
-  if (topic === TOPIC_MODE + "/ack") {
-    const isPhone = text.includes("phone");
-    modeBtn.textContent = isPhone ? "📱 PHONE MODE" : "🤖 EMO MODE";
-    modeBtn.classList.toggle('on', isPhone);
-    phoneMode = isPhone;
-    return;
-  }
-});
-
-// ============ CHAT ============
 const chat = document.getElementById('chat');
-function addMsg(who, text, cls) {
+
+function addMsg(cls, text) {
   const d = document.createElement('div');
   d.className = 'msg ' + cls;
-  d.textContent = (who === "EMO" ? "EMO: " : "YOU: ") + text;
+  d.textContent = text;
   chat.appendChild(d);
   chat.scrollTop = chat.scrollHeight;
 }
 
-// ============ MODE SWITCH 📱🤖 ============
-const modeBtn = document.getElementById('modeBtn');
-let phoneMode = false;
+// ============ MQTT ============
+function connectMQTT() {
+  client = mqtt.connect(BROKER, { clientId: "dheeraj_phone_" + Math.random().toString(16).slice(2,8) });
 
-modeBtn.onclick = () => {
-  phoneMode = !phoneMode;
-  client.publish(TOPIC_MODE, JSON.stringify({ mode: phoneMode ? "phone" : "hardware" }));
-  modeBtn.textContent = phoneMode ? "📱 PHONE MODE" : "🤖 EMO MODE";
-  modeBtn.classList.toggle('on', phoneMode);
-  if (phoneMode && !listening) setTimeout(startMic, 300);
-};
+  client.on('connect', () => {
+    document.getElementById('mqttStatus').textContent = "✅ MQTT Connected";
+    document.getElementById('mqttStatus').className = "status on";
+    client.subscribe(BASE + "/status/voice_reply");
+    client.subscribe(BASE + "/control/mode/ack");
+    client.subscribe(BASE + "/status/dev1");
+    client.subscribe(BASE + "/status/dev2");
+    client.subscribe(BASE + "/status/dev3");
+    client.subscribe(BASE + "/status/dev4");
+    addMsg('sys', 'MQTT connected! EMO se baat karo 🎙️');
+  });
 
-// ============ MIC (STT) → REAL BRAIN 🎤🧠 ============
-const micBtn = document.getElementById('micBtn');
-let rec = null, listening = false;
+  client.on('message', (topic, payload) => {
+    const data = payload.toString();
+    console.log(topic, data);
 
-function startMic() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { addMsg("EMO", "Chrome use karo bro!", "emo"); return; }
-  rec = new SR();
-  rec.lang = 'en-IN';
-  rec.continuous = true;
-  rec.interimResults = false;
+    if (topic === BASE + "/status/voice_reply") {
+      handleVoiceReply(data);
+    }
+    else if (topic === BASE + "/control/mode/ack") {
+      if (data === "phone") setModeUI('phone');
+      else if (data === "hardware") setModeUI('hardware');
+    }
+    else if (topic.startsWith(BASE + "/status/dev")) {
+      // Relay state sync (future UI ke liye)
+      console.log("Relay state:", topic, data);
+    }
+  });
 
-  rec.onresult = (e) => {
-    const text = e.results[e.results.length-1][0].transcript;
-    addMsg("YOU", text, "you");
-    // 🔥 REAL BRAIN: text firmware ko bhejo, wo xiaozhi server ko dega!
-    client.publish(TOPIC_TEXT, JSON.stringify({ text: text }));
-  };
-  rec.onend = () => {
-    listening = false;
-    micBtn.classList.remove('listening');
-    setTimeout(startMic, 500);   // continuous listening
-  };
-  rec.start();
-  listening = true;
-  micBtn.classList.add('listening');
+  client.on('error', (e) => {
+    document.getElementById('mqttStatus').textContent = "❌ MQTT Error";
+    document.getElementById('mqttStatus').className = "status off";
+  });
+
+  client.on('close', () => {
+    document.getElementById('mqttStatus').textContent = "⏳ Reconnecting...";
+    document.getElementById('mqttStatus').className = "status off";
+  });
 }
 
-micBtn.onclick = () => listening ? rec.stop() : startMic();
+// ============ VOICE REPLY HANDLER (UPDATED!) ============
+let currentUtterance = null;
+
+function handleVoiceReply(data) {
+  // Clear action — purani speech cancel
+  if (data.includes('"action":"clear"') || data.includes('"action": "clear"')) {
+    window.speechSynthesis.cancel();
+    currentUtterance = null;
+    addMsg('sys', '🔊 Speech cleared...');
+    return;
+  }
+
+  let text = data;
+  // JSON parse try karo {"text":"..."} format ke liye
+  try {
+    const j = JSON.parse(data);
+    if (j && j.text) text = j.text;
+  } catch(e) {
+    // Raw text fallback — purane firmware ke liye
+    text = data;
+  }
+
+  if (!text || text.trim() === "") return;
+
+  addMsg('emo', "🤖 EMO: " + text);
+
+  // Phone TTS — EMO ka jawab bol do!
+  if (phoneMode) speak(text);
+}
+
+function speak(text) {
+  if (!('speechSynthesis' in window)) {
+    addMsg('sys', '❌ Is browser me TTS nahi hai');
+    return;
+  }
+  window.speechSynthesis.cancel(); // purani speech band
+
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'hi-IN';   // Hindi voice (English words bhi bol lega)
+  u.rate = 1.0;
+  u.pitch = 1.0;
+  u.volume = 1.0;
+
+  // Hindi voice dhundo, mila to use karo
+  const voices = window.speechSynthesis.getVoices();
+  const hiVoice = voices.find(v => v.lang.startsWith('hi'));
+  if (hiVoice) u.voice = hiVoice;
+
+  currentUtterance = u;
+  window.speechSynthesis.speak(u);
+}
+
+// Voices load hone pe refresh (Chrome quirk)
+if ('speechSynthesis' in window) {
+  window.speechSynthesis.onvoiceschanged = () => {};
+}
+
+// ============ MODE SWITCH ============
+function setMode(mode) {
+  phoneMode = (mode === 'phone');
+  client.publish(BASE + "/control/mode", JSON.stringify({ mode: mode }));
+  setModeUI(mode);
+  addMsg('sys', mode === 'phone' ? '📱 Phone Voice mode' : '🔊 Robot Voice mode');
+}
+
+function setModeUI(mode) {
+  phoneMode = (mode === 'phone');
+  document.getElementById('phoneBtn').className = 'mode-btn' + (phoneMode ? ' active' : '');
+  document.getElementById('hwBtn').className = 'mode-btn' + (!phoneMode ? ' active' : '');
+  document.getElementById('modeStatus').textContent =
+    phoneMode ? '🎤 Mode: PHONE (phone bolega)' : '🔊 Mode: ROBOT (EMO bolega)';
+}
+
+// ============ TEXT SEND ============
+function sendText() {
+  const input = document.getElementById('textInput');
+  const text = input.value.trim();
+  if (!text || !client) return;
+
+  client.publish(BASE + "/control/voice_text", JSON.stringify({ text: text }));
+  addMsg('user', "🧑 Tum: " + text);
+  input.value = '';
+}
+
+// ============ MIC / SPEECH RECOGNITION ============
+function toggleMic() {
+  if (listening) { stopMic(); return; }
+
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    addMsg('sys', '❌ Speech Recognition supported nahi — Chrome use karo!');
+    return;
+  }
+
+  recognition = new SR();
+  recognition.lang = 'hi-IN';
+  recognition.interimResults = false;
+  recognition.continuous = false;
+
+  recognition.onstart = () => {
+    listening = true;
+    document.getElementById('micBtn').classList.add('listening');
+    document.getElementById('micBtn').textContent = '👂';
+    addMsg('sys', '🎙️ Sun raha hun... bolo!');
+  };
+
+  recognition.onresult = (e) => {
+    const text = e.results[0][0].transcript;
+    addMsg('user', "🧑 Tum: " + text);
+    if (client) {
+      client.publish(BASE + "/control/voice_text", JSON.stringify({ text: text }));
+    }
+  };
+
+  recognition.onerror = (e) => {
+    addMsg('sys', '⚠️ Mic error: ' + e.error);
+    stopMic();
+  };
+
+  recognition.onend = () => stopMic();
+
+  recognition.start();
+}
+
+function stopMic() {
+  listening = false;
+  if (recognition) { try { recognition.stop(); } catch(e){} }
+  document.getElementById('micBtn').classList.remove('listening');
+  document.getElementById('micBtn').textContent = '🎤';
+}
+
+// ============ START ============
+connectMQTT();
 </script>
 </body>
 </html>
