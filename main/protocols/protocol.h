@@ -67,6 +67,26 @@ public:
     virtual void SendAbortSpeaking(AbortReason reason);
     virtual void SendMcpMessage(const std::string& message);
 
+    /**
+     * Send text directly to LLM (used by web voice mode / phone mic)
+     * Sends a "listen" message with state "detect" containing the text
+     */
+    virtual void SendTextForLLM(const std::string& text) {
+        std::string escaped = text;
+        // Simple JSON escaping for quotes
+        std::string result;
+        for (char c : escaped) {
+            if (c == '"') result += "\\\"";
+            else if (c == '\\') result += "\\\\";
+            else if (c == '\n') result += "\\n";
+            else result += c;
+        }
+        std::string msg = "{\"session_id\":\"" + session_id_ +
+                          "\",\"type\":\"listen\",\"state\":\"detect\",\"text\":\"" +
+                          result + "\"}";
+        SendText(msg);
+    }
+
 protected:
     std::function<void(const cJSON* root)> on_incoming_json_;
     std::function<void(std::unique_ptr<AudioStreamPacket> packet)> on_incoming_audio_;
