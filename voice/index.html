@@ -16,10 +16,13 @@
   .msg { max-width:80%; padding:10px 14px; border-radius:14px; margin:6px 0; font-size:15px; }
   .you   { background:#1e3a8a; margin-left:auto; }
   .emo   { background:#334155; }
-  .controls { width:100%; max-width:500px; display:flex; gap:10px; align-items:center; justify-content:center; padding:10px 0; }
+  .controls { width:100%; max-width:500px; display:flex; gap:10px; align-items:center; justify-content:center; flex-wrap:wrap; padding:10px 0; }
   #micBtn { width:70px; height:70px; border-radius:50%; border:none; font-size:30px; background:#334155; color:#fff; cursor:pointer; }
   #micBtn.listening { background:#16a34a; animation:pulse 1.5s infinite; }
   @keyframes pulse { 0%,100%{transform:scale(1);} 50%{transform:scale(1.1);} }
+  #modeBtn { width:130px; height:50px; border-radius:25px; border:none;
+    font-size:13px; font-weight:bold; background:#334155; color:#fff; cursor:pointer; }
+  #modeBtn.on { background:#22c55e; box-shadow:0 0 15px #22c55e; }
   .toggle { display:flex; align-items:center; gap:8px; font-size:13px; }
   input[type=checkbox] { width:40px; height:20px; appearance:none; background:#334155; border-radius:20px; position:relative; cursor:pointer; }
   input[type=checkbox]:checked { background:#16a34a; }
@@ -34,13 +37,15 @@
   <div class="controls">
     <label class="toggle">AUTO LISTEN <input type="checkbox" id="autoListen" checked></label>
     <button id="micBtn">🎤</button>
+    <button id="modeBtn">🤖 EMO MODE</button>
   </div>
 
 <script>
-// ============ CONFIG (FIXED - AB KAAM KAREGA) ============
+// ============ CONFIG ============
 const MQTT_URL   = "wss://broker.emqx.io:8084/mqtt";
 const TOPIC_UP   = "emo/voice/up";
 const TOPIC_DOWN = "emo/voice/down";
+const TOPIC_MODE = "dheeraj_emo_hub_9921/control/mode";   // 🔌 MODE SWITCH TOPIC
 
 // ============ MQTT ============
 const statusEl = document.getElementById('status');
@@ -50,14 +55,27 @@ client.on('connect', () => {
   statusEl.textContent = "BROKER: CONNECTED ✅";
   statusEl.className = "status on";
   client.subscribe(TOPIC_DOWN);
+  client.subscribe(TOPIC_MODE + "/ack");   // Firmware se mode confirmation
 });
 client.on('error', () => {
   statusEl.textContent = "BROKER: DISCONNECTED ❌";
   statusEl.className = "status off";
 });
 client.on('message', (topic, msg) => {
-  addMsg("EMO", msg.toString(), "emo");
-  speak(msg.toString());
+  const text = msg.toString();
+
+  // Mode confirmation from firmware
+  if (topic === TOPIC_MODE + "/ack") {
+    const isPhone = text.includes("phone");
+    modeBtn.textContent = isPhone ? "📱 PHONE MODE" : "🤖 EMO MODE";
+    modeBtn.classList.toggle('on', isPhone);
+    phoneMode = isPhone;
+    addMsg("EMO", isPhone ? "Phone Mode ON ho gaya! 📱" : "Hardware Mode ON ho gaya! 🤖", "emo");
+    return;
+  }
+
+  addMsg("EMO", text, "emo");
+  speak(text);
 });
 
 // ============ CHAT ============
@@ -76,6 +94,21 @@ function speak(text) {
   u.lang = /[\u0900-\u097F]/.test(text) ? 'hi-IN' : 'en-IN';
   speechSynthesis.speak(u);
 }
+
+// ============ MODE SWITCH BUTTON 📱🤖 ============
+const modeBtn = document.getElementById('modeBtn');
+let phoneMode = false;
+
+modeBtn.onclick = () => {
+  phoneMode = !phoneMode;
+  client.publish(TOPIC_MODE, JSON.stringify({ mode: phoneMode ? "phone" : "hardware" }));
+  modeBtn.textContent = phoneMode ? "📱 PHONE MODE" : "🤖 EMO MODE";
+  modeBtn.classList.toggle('on', phoneMode);
+  addMsg("YOU", phoneMode ? "Phone Mode ON kar de" : "Hardware Mode ON kar de", "you");
+
+  // PHONE MODE = phone ka mic hi EMO ka kaan hai, auto-start!
+  if (phoneMode && !listening) setTimeout(startMic, 300);
+};
 
 // ============ MIC (SPEECH TO TEXT) 🎤 ============
 const micBtn = document.getElementById('micBtn');
@@ -120,8 +153,10 @@ function emoReply(text) {
     reply = "Mera naam EMO hai, tera personal robot!";
   else if (t.includes('time') || t.includes('samay'))
     reply = "Abhi " + new Date().toLocaleTimeString('en-IN') + " baje hain.";
-  else if (t.includes('dhanyavad') || t.includes('thank'))
-    reply = "Koi baat nahi bro, hamesha hazir hoon!";
+  else if (t.includes('light on'))
+    reply = "Light ON kar raha hoon!";
+  else if (t.includes('light off'))
+    reply = "Light OFF kar raha hoon!";
   else
     reply = "Samajh gaya! Amp theek hote hi main aur bhi smart jawab dunga!";
 
