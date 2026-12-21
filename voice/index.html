@@ -14,15 +14,15 @@
   h1 { font-size:1.5rem; margin:10px 0; text-shadow:0 0 10px #00f7ff; }
   .status {
     background:rgba(255,255,255,0.08); border-radius:12px;
-    padding:8px 18px; margin:5px 0; font-size:0.9rem;
+    padding:8px 18px; margin:4px 0; font-size:0.9rem;
     border:1px solid rgba(0,247,255,0.3);
   }
   .status.on { border-color:#00ff88; color:#00ff88; }
   .status.off { border-color:#ff4466; color:#ff4466; }
   .chat {
-    width:100%; max-width:500px; height:300px; overflow-y:auto;
+    width:100%; max-width:500px; height:270px; overflow-y:auto;
     background:rgba(0,0,0,0.35); border-radius:14px;
-    padding:12px; margin:12px 0; border:1px solid rgba(255,255,255,0.15);
+    padding:12px; margin:10px 0; border:1px solid rgba(255,255,255,0.15);
   }
   .msg { margin:8px 0; padding:10px 14px; border-radius:12px; max-width:85%;
          font-size:0.95rem; line-height:1.4; word-wrap:break-word; }
@@ -30,17 +30,17 @@
   .emo  { background:#1f8a4c; margin-right:auto; border-bottom-left-radius:4px; }
   .sys  { background:rgba(255,255,255,0.12); text-align:center; margin:8px auto;
           font-size:0.8rem; max-width:95%; }
-  .controls { width:100%; max-width:500px; display:flex; gap:10px; margin:8px 0; }
+  .controls { width:100%; max-width:500px; display:flex; gap:10px; margin:6px 0; }
   .mode-btn {
-    flex:1; padding:12px; border:none; border-radius:12px;
-    font-size:1rem; font-weight:bold; cursor:pointer;
+    flex:1; padding:11px; border:none; border-radius:12px;
+    font-size:0.95rem; font-weight:bold; cursor:pointer;
     background:rgba(255,255,255,0.1); color:#aaa; transition:0.3s;
   }
   .mode-btn.active { background:#00c896; color:#fff; box-shadow:0 0 15px #00c896; }
   #micBtn {
-    width:110px; height:110px; border-radius:50%; border:4px solid #00f7ff;
+    width:105px; height:105px; border-radius:50%; border:4px solid #00f7ff;
     background:radial-gradient(circle,#1a3a5c,#0a1a2e); color:#fff;
-    font-size:2.5rem; cursor:pointer; margin:15px 0; transition:0.2s;
+    font-size:2.4rem; cursor:pointer; margin:12px 0; transition:0.2s;
     box-shadow:0 0 25px rgba(0,247,255,0.4);
   }
   #micBtn.listening {
@@ -65,7 +65,8 @@
 
 <h1>🤖 EMO Voice Hub</h1>
 <div id="mqttStatus" class="status off">⏳ MQTT Connecting...</div>
-<div id="modeStatus" class="status">🎤 Mode: PHONE</div>
+<div id="modeStatus" class="status">🎤 Mode: PHONE (asli EMO awaaz)</div>
+<div id="emoStateStatus" class="status">💤 EMO State: Checking...</div>
 
 <div id="chat" class="chat">
   <div class="msg sys">EMO ready hai! Mic dabao aur bolo 🚀</div>
@@ -76,6 +77,11 @@
   <button class="mode-btn" id="hwBtn" onclick="setMode('hardware')">🔊 Robot Voice</button>
 </div>
 
+<div class="controls">
+  <button class="mode-btn active" id="hwMicBtn" onclick="toggleHwMic()">🎙️ HW Mic: ON</button>
+  <button class="mode-btn active" id="hwAmpBtn" onclick="toggleHwAmp()">🔊 HW Amp: ON</button>
+</div>
+
 <button id="micBtn" onclick="toggleMic()">🎤</button>
 
 <div class="textrow">
@@ -83,19 +89,27 @@
   <button id="sendBtn" onclick="sendText()">Send</button>
 </div>
 
-<p class="hint">💡 Mic ON karo — EMO bolne ke baad mic khud wapas ON ho jayega!</p>
+<p class="hint">💡 Phone mode me asli EMO ki Opus voice aayegi!</p>
 
 <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/opus-decoder@0.7.10/dist/opus-decoder.min.js"></script>
 <script>
 const BROKER = "wss://broker.emqx.io:8084/mqtt";
 const BASE = "dheeraj_emo_hub_9921";
 let client = null;
 let phoneMode = true;
+let hwMicOn = true;
+let hwAmpOn = true;
 let listening = false;
+let userWantsMic = false;
 let recognition = null;
 let emoSpeaking = false;
 let lastSentText = "";
 let lastSentTime = 0;
+
+let audioCtx = null;
+let opusDecoder = null;
+let nextPlayTime = 0;
 
 const chat = document.getElementById('chat');
 
@@ -107,6 +121,49 @@ function addMsg(cls, text) {
   chat.scrollTop = chat.scrollHeight;
 }
 
+// ============ OPUS AUDIO (ASLI EMO VOICE) ============
+async function initPhoneAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+  }
+  if (audioCtx.state === 'suspended') {
+    await audioCtx.resume();
+  }
+  if (!opusDecoder && window.OpusDecoder) {
+    opusDecoder = new window.OpusDecoder({ sampleRate: 24000, channels: 1 });
+    await opusDecoder.ready;
+  }
+}
+
+async function playEmoOpusChunk(base64Data) {
+  try {
+    await initPhoneAudio();
+    if (!opusDecoder) return;
+
+    const binary = atob(base64Data);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
+    const { channelData, sampleRate } = opusDecoder.decodeFrame(bytes);
+    if (!channelData || !channelData[0] || channelData[0].length === 0) return;
+
+    const pcm = channelData[0];
+    const buffer = audioCtx.createBuffer(1, pcm.length, sampleRate);
+    buffer.getChannelData(0).set(pcm);
+
+    const source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audioCtx.destination);
+
+    const now = audioCtx.currentTime;
+    if (nextPlayTime < now) nextPlayTime = now + 0.05;
+    source.start(nextPlayTime);
+    nextPlayTime += buffer.duration;
+  } catch (e) {
+    console.warn("Audio chunk error:", e);
+  }
+}
+
 // ============ MQTT ============
 function connectMQTT() {
   client = mqtt.connect(BROKER, { clientId: "dheeraj_phone_" + Math.random().toString(16).slice(2,8) });
@@ -115,6 +172,8 @@ function connectMQTT() {
     document.getElementById('mqttStatus').textContent = "✅ MQTT Connected";
     document.getElementById('mqttStatus').className = "status on";
     client.subscribe(BASE + "/status/voice_reply");
+    client.subscribe(BASE + "/status/audio_chunk");
+    client.subscribe(BASE + "/status/device_state");
     client.subscribe(BASE + "/control/mode/ack");
     addMsg('sys', 'MQTT connected! 🎙️');
   });
@@ -122,6 +181,10 @@ function connectMQTT() {
   client.on('message', (topic, payload) => {
     const data = payload.toString();
     if (topic === BASE + "/status/voice_reply") handleVoiceReply(data);
+    else if (topic === BASE + "/status/audio_chunk") {
+      if (phoneMode) playEmoOpusChunk(data);
+    }
+    else if (topic === BASE + "/status/device_state") updateEmoStateUI(data);
     else if (topic === BASE + "/control/mode/ack") {
       if (data === "phone") setModeUI('phone');
       else if (data === "hardware") setModeUI('hardware');
@@ -134,81 +197,53 @@ function connectMQTT() {
   });
 }
 
-// ============ VOICE REPLY ============
+function updateEmoStateUI(state) {
+  const el = document.getElementById('emoStateStatus');
+  if (!el) return;
+  if (state === 'idle') {
+    el.textContent = '💤 EMO State: IDLE (Ready / So raha hai)';
+    el.className = 'status off';
+    emoSpeaking = false;
+    if (userWantsMic && !listening) setTimeout(startRecognition, 400);
+  } else if (state === 'listening') {
+    el.textContent = '👂 EMO State: LISTENING (Sun raha hai)';
+    el.className = 'status on';
+    emoSpeaking = false;
+  } else if (state === 'speaking') {
+    el.textContent = '🗣️ EMO State: SPEAKING (Bol raha hai)';
+    el.className = 'status on';
+    emoSpeaking = true;
+    if (recognition && listening) { try { recognition.abort(); } catch(e) {} }
+  } else if (state === 'connecting') {
+    el.textContent = '⏳ EMO State: CONNECTING...';
+    el.className = 'status';
+  } else {
+    el.textContent = '🤖 EMO State: ' + state.toUpperCase();
+    el.className = 'status';
+  }
+}
+
 function handleVoiceReply(data) {
   if (data.includes('"action":"clear"')) {
-    window.speechSynthesis.cancel();
-    emoSpeaking = false;
+    nextPlayTime = 0;
     return;
   }
-
   let text = data;
   try {
     const j = JSON.parse(data);
     if (j && j.text) text = j.text;
   } catch(e) {}
-
   if (!text || !text.trim()) return;
-
   addMsg('emo', "🤖 EMO: " + text);
-
-  if (phoneMode) {
-    emoSpeaking = true;
-    speak(text);
-  }
 }
 
-function speak(text) {
-  if (!('speechSynthesis' in window)) {
-    addMsg('sys', '❌ Is browser me TTS nahi hai');
-    emoSpeaking = false;
-    return;
-  }
-  window.speechSynthesis.cancel();
-
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'hi-IN';
-  u.rate = 1.0;
-
-  const voices = window.speechSynthesis.getVoices();
-  const hiVoice = voices.find(v => v.lang.startsWith('hi'));
-  if (hiVoice) u.voice = hiVoice;
-
-  // 🔥 EMO bolne ke BAAD mic wapas ON — yahi magic hai!
-  u.onend = () => {
-    emoSpeaking = false;
-    restartMicAfterSpeech();
-  };
-  u.onerror = () => {
-    emoSpeaking = false;
-    restartMicAfterSpeech();
-  };
-
-  window.speechSynthesis.speak(u);
-}
-
-// 🔥 EMO ke bolne ke baad mic restart — Chrome ne band kiya tha, wapas ON!
-function restartMicAfterSpeech() {
-  if (!listening) {
-    setTimeout(() => {
-      if (!listening && !emoSpeaking) {
-        startRecognition();
-        addMsg('sys', '🎙️ Mic wapas ON!');
-      }
-    }, 500);
-  }
-}
-
-if ('speechSynthesis' in window) {
-  window.speechSynthesis.onvoiceschanged = () => {};
-}
-
-// ============ MODE ============
+// ============ MODE & HW BUTTONS ============
 function setMode(mode) {
+  initPhoneAudio();
   phoneMode = (mode === 'phone');
-  client.publish(BASE + "/control/mode", JSON.stringify({ mode: mode }));
+  if (client) client.publish(BASE + "/control/mode", JSON.stringify({ mode: mode }));
   setModeUI(mode);
-  addMsg('sys', mode === 'phone' ? '📱 Phone Voice mode' : '🔊 Robot Voice mode');
+  addMsg('sys', mode === 'phone' ? '📱 Phone Voice mode (asli EMO voice)' : '🔊 Robot Voice mode');
 }
 
 function setModeUI(mode) {
@@ -216,11 +251,28 @@ function setModeUI(mode) {
   document.getElementById('phoneBtn').className = 'mode-btn' + (phoneMode ? ' active' : '');
   document.getElementById('hwBtn').className = 'mode-btn' + (!phoneMode ? ' active' : '');
   document.getElementById('modeStatus').textContent =
-    phoneMode ? '🎤 Mode: PHONE (phone bolega)' : '🔊 Mode: ROBOT (EMO bolega)';
+    phoneMode ? '🎤 Mode: PHONE (asli EMO awaaz)' : '🔊 Mode: ROBOT (EMO bolega)';
+}
+
+function toggleHwMic() {
+  hwMicOn = !hwMicOn;
+  if (client) client.publish(BASE + "/control/hw_mic", JSON.stringify({ on: hwMicOn }));
+  const btn = document.getElementById('hwMicBtn');
+  btn.textContent = hwMicOn ? '🎙️ HW Mic: ON' : '🎙️ HW Mic: OFF';
+  btn.className = 'mode-btn' + (hwMicOn ? ' active' : '');
+}
+
+function toggleHwAmp() {
+  hwAmpOn = !hwAmpOn;
+  if (client) client.publish(BASE + "/control/hw_amp", JSON.stringify({ on: hwAmpOn }));
+  const btn = document.getElementById('hwAmpBtn');
+  btn.textContent = hwAmpOn ? '🔊 HW Amp: ON' : '🔊 HW Amp: OFF';
+  btn.className = 'mode-btn' + (hwAmpOn ? ' active' : '');
 }
 
 // ============ TEXT SEND ============
 function sendText() {
+  initPhoneAudio();
   const input = document.getElementById('textInput');
   const text = input.value.trim();
   if (!text || !client) return;
@@ -229,7 +281,7 @@ function sendText() {
   input.value = '';
 }
 
-// ============ MIC — SMART RESTART VERSION ============
+// ============ MIC ============
 const BLOCK_WORDS = ['okay google','ok google','hey google','google assistant',
                      'alexa','siri','gaana chalao','song chalao','gana chalao',
                      'music chalao','play song','play music'];
@@ -240,8 +292,14 @@ function isBlocked(text) {
 }
 
 function toggleMic() {
-  if (listening) { stopMic(); return; }
-  startRecognition();
+  initPhoneAudio();
+  if (listening || userWantsMic) {
+    userWantsMic = false;
+    stopMic();
+  } else {
+    userWantsMic = true;
+    startRecognition();
+  }
 }
 
 function startRecognition() {
@@ -262,18 +320,15 @@ function startRecognition() {
   recognition.onresult = (e) => {
     const result = e.results[e.results.length - 1];
     if (!result.isFinal) return;
-
     const text = result[0].transcript.trim();
     if (!text) return;
 
-    // Duplicate block — same text 2 sec me dobara aaye to ignore
     const now = Date.now();
     if (text === lastSentText && (now - lastSentTime) < 2000) return;
     lastSentText = text;
     lastSentTime = now;
 
     addMsg('user', "🧑 Tum: " + text);
-
     if (isBlocked(text)) {
       addMsg('sys', '🚫 Blocked (assistant trigger hoga)');
       return;
@@ -286,25 +341,19 @@ function startRecognition() {
   recognition.onerror = (e) => {
     if (e.error === 'not-allowed') {
       addMsg('sys', '❌ Mic permission denied');
+      userWantsMic = false;
       stopMic();
     }
-    // 🔥 'no-speech' / 'aborted' / 'audio-capture' — IGNORE
-    // Chrome ne mic band kiya hoga (EMO bolne ki wajah se)
-    // restartMicAfterSpeech() usko handle karega
   };
 
   recognition.onend = () => {
     listening = false;
     document.getElementById('micBtn').classList.remove('listening');
     document.getElementById('micBtn').textContent = '🎤';
-    // 🔥 Agar EMO bol nahi raha tha aur mic band hua — thoda wait karke
-    // restart (Chrome silence timeout pe band karta hai)
-    if (!emoSpeaking) {
+    if (userWantsMic && !emoSpeaking) {
       setTimeout(() => {
-        if (!listening && !emoSpeaking) {
-          startRecognition();
-        }
-      }, 1000);
+        if (userWantsMic && !listening && !emoSpeaking) startRecognition();
+      }, 600);
     }
   };
 
@@ -318,7 +367,6 @@ function stopMic() {
   document.getElementById('micBtn').textContent = '🎤';
 }
 
-// ============ START ============
 connectMQTT();
 </script>
 </body>
