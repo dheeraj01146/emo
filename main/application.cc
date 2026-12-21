@@ -23,6 +23,7 @@
 #include <esp_log.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
+#include <mbedtls/base64.h>
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -35,8 +36,10 @@
 // Flag to prevent cutting off the last 1-2 seconds of TTS audio
 static std::atomic<bool> s_tts_stop_pending{false};
 
-// 🔥 Voice mode flag (false = EMO hardware mic/amp, true = phone mic/amp)
+// 🔥 Voice mode & hardware control flags
 static bool s_phone_mode = false;
+static bool s_hw_mic_on = true;
+static bool s_hw_amp_on = true;
 
 // ================= LIVE BATTERY MONITOR ENGINE START =================
 static adc_oneshot_unit_handle_t s_adc_handle = nullptr;
@@ -105,13 +108,22 @@ static void WebMqttEventHandler(void* handler_args, esp_event_base_t base, int32
         ESP_LOGI("WebBridge", "Connected to Web MQTT Broker! Subscribing & Syncing...");
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/relay", 0);
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/media", 0);
-        // 🔥 Voice mode + voice text topics
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/mode", 0);
         esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/voice_text", 0);
+        esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/hw_mic", 0);
+        esp_mqtt_client_subscribe(event->client, "dheeraj_emo_hub_9921/control/hw_amp", 0);
 
         for (uint8_t i = 1; i <= 4; i++) {
             BroadcastRelayState(i, s_relay_states[i]);
         }
+
+        // Initial device state sync
+        auto cur_state = Application::GetInstance().GetDeviceState();
+        const char* init_state = (cur_state == kDeviceStateIdle) ? "idle" :
+                                 (cur_state == kDeviceStateListening) ? "listening" :
+                                 (cur_state == kDeviceStateSpeaking) ? "speaking" : "connecting";
+        esp_mqtt_client_publish(event->client, "dheeraj_emo_hub_9921/status/device_state", init_state, 0, 0, 1);
+
     } else if (event_id == MQTT_EVENT_DATA) {
         std::string topic(event->topic, event->topic_len);
         std::string data(event->data, event->data_len);
@@ -141,9 +153,58 @@ static void WebMqttEventHandler(void* handler_args, esp_event_base_t base, int32
                 if (cJSON_IsString(mode_item)) {
                     s_phone_mode = (strcmp(mode_item->valuestring, "phone") == 0);
                     ESP_LOGI("WebBridge", "Voice mode -> %s", s_phone_mode ? "PHONE" : "HARDWARE");
+
+                    Application::GetInstance().Schedule([phone = s_phone_mode]() {
+                        auto codec = Board::GetInstance().GetAudioCodec();
+                        if (codec) {
+                            codec->EnableInput(phone ? false : s_hw_mic_on);
+                            codec->EnableOutput(phone ? false : s_hw_amp_on);
+                        }
+                        if (phone) {
+                            Application::GetInstance().GetAudioService().EnableVoiceProcessing(false);
+                            Application::GetInstance().GetAudioService().EnableWakeWordDetection(false);
+                        } else if (s_hw_mic_on) {
+                            Application::GetInstance().GetAudioService().EnableWakeWordDetection(true);
+                        }
+                    });
+
                     esp_mqtt_client_publish(event->client,
                         "dheeraj_emo_hub_9921/control/mode/ack",
                         s_phone_mode ? "phone" : "hardware", 0, 0, 1);
+                }
+                cJSON_Delete(root);
+            }
+        }
+        // 🔥 Hardware Mic ON/OFF
+        else if (topic == "dheeraj_emo_hub_9921/control/hw_mic") {
+            cJSON* root = cJSON_Parse(data.c_str());
+            if (root) {
+                cJSON* on_item = cJSON_GetObjectItem(root, "on");
+                if (cJSON_IsBool(on_item)) {
+                    s_hw_mic_on = cJSON_IsTrue(on_item);
+                    Application::GetInstance().Schedule([on = s_hw_mic_on]() {
+                        auto codec = Board::GetInstance().GetAudioCodec();
+                        if (codec) codec->EnableInput(on && !s_phone_mode);
+                        Application::GetInstance().GetAudioService().EnableVoiceProcessing(on && !s_phone_mode);
+                        Application::GetInstance().GetAudioService().EnableWakeWordDetection(on && !s_phone_mode);
+                    });
+                    ESP_LOGI("WebBridge", "Hardware Mic -> %s", s_hw_mic_on ? "ON" : "OFF");
+                }
+                cJSON_Delete(root);
+            }
+        }
+        // 🔥 Hardware Amp (MAX98357A) ON/OFF
+        else if (topic == "dheeraj_emo_hub_9921/control/hw_amp") {
+            cJSON* root = cJSON_Parse(data.c_str());
+            if (root) {
+                cJSON* on_item = cJSON_GetObjectItem(root, "on");
+                if (cJSON_IsBool(on_item)) {
+                    s_hw_amp_on = cJSON_IsTrue(on_item);
+                    Application::GetInstance().Schedule([on = s_hw_amp_on]() {
+                        auto codec = Board::GetInstance().GetAudioCodec();
+                        if (codec) codec->EnableOutput(on && !s_phone_mode);
+                    });
+                    ESP_LOGI("WebBridge", "Hardware Amp -> %s", s_hw_amp_on ? "ON" : "OFF");
                 }
                 cJSON_Delete(root);
             }
@@ -812,8 +873,30 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
+        if (aborted_) return;
         auto state = GetDeviceState();
-        if (!aborted_ && (state == kDeviceStateSpeaking || state == kDeviceStateListening || state == kDeviceStateConnecting)) {
+        if (state != kDeviceStateSpeaking && state != kDeviceStateListening && state != kDeviceStateConnecting) {
+            return;
+        }
+
+        // 🔥 PHONE MODE: Asli EMO ki Opus audio ko MQTT par phone bhejo
+        if (s_phone_mode) {
+            if (s_web_mqtt_client && !packet->payload.empty()) {
+                size_t b64_len = 0;
+                mbedtls_base64_encode(nullptr, 0, &b64_len, packet->payload.data(), packet->payload.size());
+                std::string b64_buf(b64_len, '\0');
+                if (mbedtls_base64_encode((unsigned char*)b64_buf.data(), b64_len, &b64_len,
+                                          packet->payload.data(), packet->payload.size()) == 0) {
+                    esp_mqtt_client_publish(s_web_mqtt_client,
+                        "dheeraj_emo_hub_9921/status/audio_chunk",
+                        b64_buf.c_str(), b64_len, 0, 0);
+                }
+            }
+            return;
+        }
+
+        // 🔥 ROBOT MODE: Agar HW Amp ON hai toh MAX98357A par bajao
+        if (s_hw_amp_on) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -851,14 +934,12 @@ void Application::InitializeProtocol() {
                 aborted_ = false;
                 s_tts_stop_pending = false;
                 audio_service_.ResetDecoder();
-                // 🔥 Phone pe purani speech clear karo
                 if (s_web_mqtt_client) {
                     esp_mqtt_client_publish(s_web_mqtt_client,
                         "dheeraj_emo_hub_9921/status/voice_reply",
                         "{\"action\":\"clear\"}", 0, 0, 0);
                 }
                 Schedule([this]() {
-                    // 🔥 FIX: Agar connecting me atka hai to pehle listening me jao
                     if (GetDeviceState() == kDeviceStateConnecting) {
                         SetListeningMode(GetDefaultListeningMode());
                     }
@@ -882,7 +963,6 @@ void Application::InitializeProtocol() {
                     Schedule([display, sentence_text]() {
                         display->SetChatMessage("assistant", sentence_text.c_str());
                     });
-                    // 🔥 REAL AI ka jawab web pe bhejo (JSON safe)
                     if (s_web_mqtt_client) {
                         cJSON* reply = cJSON_CreateObject();
                         cJSON_AddStringToObject(reply, "text", sentence_text.c_str());
@@ -926,7 +1006,6 @@ void Application::InitializeProtocol() {
 void Application::HandleWebVoiceText(const std::string& text) {
     if (!protocol_) return;
 
-    // Channel kholo agar band hai
     if (!protocol_->IsAudioChannelOpened()) {
         SetDeviceState(kDeviceStateConnecting);
         if (!protocol_->OpenAudioChannel()) {
@@ -935,10 +1014,7 @@ void Application::HandleWebVoiceText(const std::string& text) {
         }
     }
 
-    // Connecting -> Listening (valid state path)
-    SetListeningMode(GetDefaultListeningMode());
-
-    // REAL BRAIN: text seedha xiaozhi server (LLM) ko
+    // Seedha text LLM ko bhejo, hardware listening audio start mat karo
     protocol_->SendTextForLLM(text);
 }
 
@@ -1193,6 +1269,23 @@ void Application::HandleStateChangedEvent() {
     clock_ticks_ = 0;
     pending_listening_start_ = false;
 
+    // 🔥 Live state broadcast to Web UI
+    const char* state_str = "unknown";
+    switch (new_state) {
+        case kDeviceStateIdle:        state_str = "idle"; break;
+        case kDeviceStateConnecting:  state_str = "connecting"; break;
+        case kDeviceStateListening:   state_str = "listening"; break;
+        case kDeviceStateSpeaking:    state_str = "speaking"; break;
+        case kDeviceStateNotifying:   state_str = "notifying"; break;
+        case kDeviceStateStarting:    state_str = "starting"; break;
+        default:                      state_str = "busy"; break;
+    }
+    if (s_web_mqtt_client) {
+        esp_mqtt_client_publish(s_web_mqtt_client,
+            "dheeraj_emo_hub_9921/status/device_state",
+            state_str, 0, 0, 1);
+    }
+
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
     auto led = board.GetLed();
@@ -1215,7 +1308,7 @@ void Application::HandleStateChangedEvent() {
                 display->SetEmotion("neutral");
             }
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(true);
+            audio_service_.EnableWakeWordDetection(!s_phone_mode && s_hw_mic_on);
             break;
         case kDeviceStateConnecting:
             EmoMoodEngine::GetInstance().SetIdleMode(false);
@@ -1230,9 +1323,15 @@ void Application::HandleStateChangedEvent() {
             display->SetStatus(Lang::Strings::LISTENING);
             display->SetEmotion("neutral");
             ServoController::GetInstance().OnListening();
-            // 🔥 Phone mode me hardware mic mute!
-            board.GetAudioCodec()->EnableInput(!s_phone_mode);
-          
+            
+            if (s_phone_mode || !s_hw_mic_on) {
+                board.GetAudioCodec()->EnableInput(false);
+                audio_service_.EnableVoiceProcessing(false);
+                audio_service_.EnableWakeWordDetection(false);
+                break;
+            }
+
+            board.GetAudioCodec()->EnableInput(true);
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
                 if (listening_mode_ == kListeningModeAutoStop && !audio_service_.IsPlaybackIdle()) {
                     pending_listening_start_ = true;
